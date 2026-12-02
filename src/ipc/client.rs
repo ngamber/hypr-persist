@@ -20,6 +20,23 @@ fn looks_like_lua_rejection(resp: &str) -> bool {
     resp.contains("hl.dispatch") || resp.contains("dispatch in lua is a shorthand")
 }
 
+/// Classic `setfloating` only toggles and takes a bare address selector. Strip a
+/// force `on`/`off`/`toggle` prefix so restore can speak one dialect; Lua mode
+/// keeps the prefix and maps it to `action = "on"|"off"`.
+fn classic_setfloating_args(args: &str) -> std::borrow::Cow<'_, str> {
+    let Some(rest) = args.strip_prefix("setfloating ") else {
+        return std::borrow::Cow::Borrowed(args);
+    };
+    for prefix in ["on ", "off ", "toggle "] {
+        if let Some(selector) = rest.strip_prefix(prefix)
+            && selector.starts_with("address:")
+        {
+            return std::borrow::Cow::Owned(format!("setfloating {selector}"));
+        }
+    }
+    std::borrow::Cow::Borrowed(args)
+}
+
 /// Resolved Hyprland socket paths for a running instance.
 #[derive(Debug, Clone)]
 pub struct HyprSocketPaths {
@@ -112,9 +129,13 @@ impl HyprCtl {
                 let translated = lua_compat::translate_dispatch(args)?;
                 self.plain(&format!("dispatch {translated}")).await
             }
-            DISPATCH_MODE_CLASSIC => self.plain(&format!("dispatch {args}")).await,
+            DISPATCH_MODE_CLASSIC => {
+                let classic_args = classic_setfloating_args(args);
+                self.plain(&format!("dispatch {classic_args}")).await
+            }
             _ => {
-                let resp = self.plain(&format!("dispatch {args}")).await?;
+                let classic_args = classic_setfloating_args(args);
+                let resp = self.plain(&format!("dispatch {classic_args}")).await?;
                 if looks_like_lua_rejection(&resp) {
                     self.dispatch_mode
                         .store(DISPATCH_MODE_LUA, Ordering::Relaxed);
@@ -171,5 +192,34 @@ impl HyprCtl {
     /// Query the active tiling layout (e.g. "dwindle", "master").
     pub async fn get_layout(&self) -> Result<String> {
         self.get_option_str("general:layout").await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classic_setfloating_args;
+
+    #[test]
+    fn classic_strips_setfloating_force_actions() {
+        assert_eq!(
+            classic_setfloating_args("setfloating on address:0xabc"),
+            "setfloating address:0xabc"
+        );
+        assert_eq!(
+            classic_setfloating_args("setfloating off address:0xabc"),
+            "setfloating address:0xabc"
+        );
+        assert_eq!(
+            classic_setfloating_args("setfloating toggle address:0xabc"),
+            "setfloating address:0xabc"
+        );
+        assert_eq!(
+            classic_setfloating_args("setfloating address:0xabc"),
+            "setfloating address:0xabc"
+        );
+        assert_eq!(
+            classic_setfloating_args("focuswindow address:0xabc"),
+            "focuswindow address:0xabc"
+        );
     }
 }

@@ -28,15 +28,28 @@ pub fn translate_dispatch(args: &str) -> Result<String> {
             let selector = parse_address_selector(rest)?;
             Ok(format!(r#"hl.dsp.focus({{ window = "{selector}" }})"#))
         }
-        // Confirmed: hl.dsp.window.float({ window = "address:0x.." }) toggles
-        // floating state — empirically observed switching a tiled window to
-        // floating with no "action" field at all, matching classic
-        // `setfloating`'s own toggle semantics exactly (no force-set needed).
+        // Lua Hyprland's hl.dsp.window.float defaults to toggle. A bare
+        // toggle breaks restore for windows that a static float window rule
+        // already floated on map (rule floats → restore toggles → tiled).
+        // Accept an optional on|off|toggle action so callers can force-set:
+        //   setfloating address:0x..           → toggle (legacy)
+        //   setfloating on|off|toggle address:0x..
         "setfloating" => {
-            let selector = parse_address_selector(rest)?;
-            Ok(format!(
-                r#"hl.dsp.window.float({{ window = "{selector}" }})"#
-            ))
+            let (action, selector) = parse_setfloating_args(rest)?;
+            Ok(match action {
+                None | Some("toggle") => {
+                    format!(r#"hl.dsp.window.float({{ window = "{selector}" }})"#)
+                }
+                Some("on") => {
+                    format!(r#"hl.dsp.window.float({{ window = "{selector}", action = "on" }})"#)
+                }
+                Some("off") => {
+                    format!(r#"hl.dsp.window.float({{ window = "{selector}", action = "off" }})"#)
+                }
+                Some(other) => {
+                    bail!("setfloating: unknown action {other:?} (expected on|off|toggle)")
+                }
+            })
         }
         // Inferred from the same pattern as focuswindow/setfloating (bare
         // address selector as the whole argument) — not independently
@@ -138,6 +151,17 @@ fn parse_address_selector(s: &str) -> Result<&str> {
     }
 }
 
+/// Parse `setfloating` args: optional `on`/`off`/`toggle`, then `address:0x..`.
+fn parse_setfloating_args(s: &str) -> Result<(Option<&str>, &str)> {
+    if s.starts_with("address:") {
+        return Ok((None, parse_address_selector(s)?));
+    }
+    let (action, selector) = s.split_once(' ').ok_or_else(|| {
+        anyhow!("setfloating: expected `[on|off|toggle] address:0x..`, got {s:?}")
+    })?;
+    Ok((Some(action), parse_address_selector(selector)?))
+}
+
 /// Split `"<leading> <trailing-arg>,address:0x.."` into the leading
 /// positional argument and the full `address:0x..` selector.
 fn split_leading_arg_and_address(s: &str) -> Result<(&str, String)> {
@@ -168,11 +192,40 @@ mod tests {
     }
 
     #[test]
-    fn setfloating() {
+    fn setfloating_toggle_legacy() {
         assert_eq!(
             translate_dispatch("setfloating address:0xabc123").unwrap(),
             r#"hl.dsp.window.float({ window = "address:0xabc123" })"#
         );
+    }
+
+    #[test]
+    fn setfloating_on() {
+        assert_eq!(
+            translate_dispatch("setfloating on address:0xabc123").unwrap(),
+            r#"hl.dsp.window.float({ window = "address:0xabc123", action = "on" })"#
+        );
+    }
+
+    #[test]
+    fn setfloating_off() {
+        assert_eq!(
+            translate_dispatch("setfloating off address:0xabc123").unwrap(),
+            r#"hl.dsp.window.float({ window = "address:0xabc123", action = "off" })"#
+        );
+    }
+
+    #[test]
+    fn setfloating_toggle_explicit() {
+        assert_eq!(
+            translate_dispatch("setfloating toggle address:0xabc123").unwrap(),
+            r#"hl.dsp.window.float({ window = "address:0xabc123" })"#
+        );
+    }
+
+    #[test]
+    fn setfloating_unknown_action_errors() {
+        assert!(translate_dispatch("setfloating maybe address:0xabc123").is_err());
     }
 
     #[test]
