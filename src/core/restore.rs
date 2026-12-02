@@ -1616,7 +1616,8 @@ impl RestoreEngine {
             if window.floating
                 && let (Some((x, y)), Some((w, h))) = (window.position, window.size)
             {
-                ctl.dispatch(&format!("setfloating address:0x{addr}"))
+                // Force-on: a bare toggle undoes a static float window rule.
+                ctl.dispatch(&format!("setfloating on address:0x{addr}"))
                     .await?;
                 ctl.dispatch(&format!("resizewindowpixel exact {w} {h},address:0x{addr}"))
                     .await?;
@@ -1786,7 +1787,7 @@ async fn place_window_in_bsp_slot(
         tracing::debug!("place: focus ok");
     }
     if ctl
-        .dispatch(&format!("setfloating address:0x{addr}"))
+        .dispatch(&format!("setfloating on address:0x{addr}"))
         .await
         .is_ok()
     {
@@ -1811,7 +1812,7 @@ async fn place_window_in_bsp_slot(
     }
 
     if ctl
-        .dispatch(&format!("setfloating address:0x{addr}"))
+        .dispatch(&format!("setfloating off address:0x{addr}"))
         .await
         .is_ok()
     {
@@ -1861,7 +1862,7 @@ async fn apply_late_window(
         && let (Some((x, y)), Some((w, h))) = (pw.position, pw.size)
     {
         drop(
-            ctl.dispatch(&format!("setfloating address:0x{address}"))
+            ctl.dispatch(&format!("setfloating on address:0x{address}"))
                 .await,
         );
         drop(
@@ -2343,6 +2344,9 @@ mod tests {
             commands.iter().any(|c| c.contains("layoutmsg preselect d")),
             "expected preselect against anchor, got: {commands:?}"
         );
+        // Mock socket1 speaks classic Hyprland, so `setfloating on|off` is
+        // stripped to a bare toggle before recording. Lua mode keeps the
+        // force action (covered by lua_compat unit tests).
         let float_count = commands
             .iter()
             .filter(|c| c.contains("setfloating address:0xslack001"))
@@ -2565,6 +2569,7 @@ mod tests {
             .any(|c| c.contains("movetoworkspacesilent 5,address:0xflt001"));
         assert!(has_move, "expected workspace move, got: {commands:?}");
 
+        // Classic mock strips `on`; Lua emits `action = "on"` (lua_compat tests).
         let has_float = commands
             .iter()
             .any(|c| c.contains("setfloating address:0xflt001"));
